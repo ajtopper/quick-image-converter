@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROTOTYPE — Quick Image Converter UI Variants</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top, #181c26 0%, #0d1017 70%);
+      min-height: 100vh;
+    }
+    .win-shadow {
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    .drop-stripes {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(56, 189, 248, 0.07),
+        rgba(56, 189, 248, 0.07) 10px,
+        transparent 10px,
+        transparent 20px
+      );
+    }
+  </style>
+</head>
+<body class="text-slate-100 flex flex-col items-center justify-center p-6 pb-28 select-none">
+
+  <!-- Prototype context banner (not part of the real app) -->
+  <div class="mb-4 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
+    <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">PROTOTYPE</span>
+    <span>Quick Image Converter — Simulador interativo de UI</span>
+    <span class="text-slate-600">•</span>
+    <button onclick="simActions.toggleDrag()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition">Simular Drag-Over</button>
+    <button onclick="simActions.runBatch()" class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium transition">Simular Drop de Lote (5 imgs)</button>
+    <button onclick="simActions.clearBatch()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">Limpar Lote</button>
+  </div>
+
+  <!-- App Window Host -->
+  <div id="app-root" class="w-full flex justify-center"></div>
+
+  <!-- Floating Prototype Switcher (UI.md spec) -->
+  <div id="prototype-switcher" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-950/95 border border-white/20 shadow-2xl backdrop-blur text-sm">
+    <button id="prev-variant" title="Variante anterior (←)" class="w-7 h-7 rounded-full flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-200 transition">←</button>
+    <div class="min-w-[210px] text-center font-medium text-slate-100" id="variant-label">A (Vertical Command Stack)</div>
+    <button id="next-variant" title="Próxima variante (→)" class="w-7 h-7 rounded-full flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-200 transition">→</button>
+  </div>
+
+  <script>
+    // =========================================================================
+    // PROTOTYPE STATE (in-memory only, no persistence)
+    // =========================================================================
+    const VARIANTS = [
+      { key: "A", name: "Vertical Command Stack (460×640)" },
+      { key: "B", name: "Drop-First HUD + Drawer (440×540)" },
+      { key: "C", name: "Split Two-Column Workbench (700×450)" },
+    ];
+
+    const state = {
+      variant: readInitialVariant(),
+      alwaysOnTop: false,
+      format: "webp", // "webp" | "jpeg" | "png"
+      quality: 85,
+      preserveResolution: true,
+      resizeMode: "px", // "px" | "percent"
+      maxPx: 1920,
+      scalePercent: 75,
+      useCustomDir: false,
+      customDir: "D:\\Saida\\Otimizadas",
+      stripExif: true,
+      overwriteExisting: false,
+      drawerOpenB: false, // only used by Variant B
+      dropStatus: "idle", // "idle" | "drag_over" | "converting" | "done"
+      progress: { current: 0, total: 0 },
+      results: [],
+    };
+
+    const MOCK_BATCH = [
+      {
+        id: 1,
+        name: "IMG_4821.jpg",
+        outName: "IMG_4821.webp",
+        srcDims: "4032×3024",
+        dstDims: "4032×3024",
+        srcBytes: 3_420_000,
+        dstBytes: 412_000,
+        outDir: "C:\\Fotos\\Viagem\\quick-converted-images",
+        status: "ok",
+      },
+      {
+        id: 2,
+        name: "hero-banner.png",
+        outName: "hero-banner_1.webp",
+        srcDims: "2560×1440",
+        dstDims: "1920×1080",
+        srcBytes: 2_890_000,
+        dstBytes: 245_000,
+        outDir: "C:\\Design\\Site\\quick-converted-images",
+        status: "ok",
+        note: "Renomeado (_1) para evitar sobrescrever",
+      },
+      {
+        id: 3,
+        name: "animacao.gif",
+        outName: "animacao.webp",
+        srcDims: "800×600",
+        dstDims: "800×600",
+        srcBytes: 980_000,
+        dstBytes: 94_000,
+        outDir: "C:\\Downloads\\quick-converted-images",
+        status: "ok",
+        note: "GIF animado: convertido 1º frame",
+      },
+      {
+        id: 4,
+        name: "capa-protegida.jpg",
+        outName: "",
+        srcDims: "1200×900",
+        dstDims: "",
+        srcBytes: 640_000,
+        dstBytes: 0,
+        outDir: "C:\\Program Files\\Exemplo\\quick-converted-images",
+        status: "error",
+        error: "Sem permissão de escrita na pasta original. Selecione uma Pasta Customizada.",
+      },
+      {
+        id: 5,
+        name: "icone-app.png",
+        outName: "icone-app.webp",
+        srcDims: "512×512",
+        dstDims: "512×512",
+        srcBytes: 185_000,
+        dstBytes: 38_000,
+        outDir: "C:\\Design\\Site\\quick-converted-images",
+        status: "ok",
+      },
+    ];
+
+    function readInitialVariant() {
+      const p = new URLSearchParams(window.location.search).get("variant");
+      return VARIANTS.some((v) => v.key === p) ? p : "A";
+    }
+
+    function setVariant(nextKey) {
+      state.variant = nextKey;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("variant", nextKey);
+        history.replaceState(null, "", url.toString());
+      } catch (_) {}
+      render();
+    }
+
+    function cycleVariant(delta) {
+      const idx = VARIANTS.findIndex((v) => v.key === state.variant);
+      const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+      setVariant(next.key);
+    }
+
+    function formatBytes(bytes) {
+      if (bytes >= 1_000_000) return (bytes / 1_000_000).toFixed(2) + " MB";
+      if (bytes >= 1_000) return Math.round(bytes / 1_000) + " KB";
+      return bytes + " B";
+    }
+
+    function getSavingsStats() {
+      const ok = state.results.filter((r) => r.status === "ok");
+      const err = state.results.filter((r) => r.status === "error");
+      const totalSrc = ok.reduce((a, b) => a + b.srcBytes, 0);
+      const totalDst = ok.reduce((a, b) => a + b.dstBytes, 0);
+      const pct = totalSrc > 0 ? Math.round(((totalSrc - totalDst) / totalSrc) * 100) : 0;
+      return { okCount: ok.length, errCount: err.length, totalSrc, totalDst, pct };
+    }
+
+    // Actions exposed to inline controls
+    let batchTimer = null;
+    const simActions = {
+      togglePin() { state.alwaysOnTop = !state.alwaysOnTop; render(); },
+      setFormat(fmt) { state.format = fmt; render(); },
+      setQuality(val) { state.quality = Number(val); render(); },
+      togglePreserveRes() { state.preserveResolution = !state.preserveResolution; render(); },
+      setResizeMode(m) { state.resizeMode = m; render(); },
+      setMaxPx(v) { state.maxPx = Math.max(16, Number(v) || 1920); render(); },
+      setScalePct(v) { state.scalePercent = Math.min(100, Math.max(5, Number(v) || 75)); render(); },
+      toggleCustomDir() { state.useCustomDir = !state.useCustomDir; render(); },
+      pickCustomDir() {
+        const next = prompt("Simular seletor de pasta (Tauri dialog:allow-open):", state.customDir);
+        if (next && next.trim()) { state.customDir = next.trim(); state.useCustomDir = true; render(); }
+      },
+      toggleExif() { state.stripExif = !state.stripExif; render(); },
+      toggleOverwrite() { state.overwriteExisting = !state.overwriteExisting; render(); },
+      toggleDrawerB() { state.drawerOpenB = !state.drawerOpenB; render(); },
+      toggleDrag() {
+        state.dropStatus = state.dropStatus === "drag_over" ? (state.results.length ? "done" : "idle") : "drag_over";
+        render();
+      },
+      clearBatch() {
+        clearInterval(batchTimer);
+        state.results = [];
+        state.dropStatus = "idle";
+        state.progress = { current: 0, total: 0 };
+        render();
+      },
+      runBatch() {
+        clearInterval(batchTimer);
+        state.dropStatus = "converting";
+        state.results = [];
+        state.progress = { current: 0, total: MOCK_BATCH.length };
+        render();
+        let i = 0;
+        batchTimer = setInterval(() => {
+          const tpl = MOCK_BATCH[i];
+          const ext = state.format === "jpeg" ? "jpg" : state.format;
+          const base = tpl.name.replace(/\.[^.]+$/, "");
+          const suffix = !state.overwriteExisting && tpl.id === 2 ? "_1" : "";
+          const outName = tpl.status === "ok" ? `${base}${suffix}.${ext}` : "";
+          const dstDims = state.preserveResolution
+            ? tpl.srcDims
+            : state.resizeMode === "px"
+              ? `${Math.min(Number(tpl.srcDims.split("×")[0]), state.maxPx)}×proporc.`
+              : `${state.scalePercent}%`;
+          const outDir = state.useCustomDir ? state.customDir : tpl.outDir;
+          state.results.push({ ...tpl, outName, dstDims, outDir });
+          i++;
+          state.progress.current = i;
+          if (i >= MOCK_BATCH.length) {
+            clearInterval(batchTimer);
+            state.dropStatus = "done";
+          }
+          render();
+        }, 240);
+      },
+      openFolder(path) {
+        alert(`Simulação (OpenerExt::open_path):\nAbrindo no Windows Explorer:\n${path}`);
+      }
+    };
+
+    // =========================================================================
+    // SHARED UI FRAGMENTS (Controls & Result Items — Layout stays distinct!)
+    // =========================================================================
+    function renderTitleBar(compactLabel = "Quick Image Converter") {
+      return `
+        <div class="h-10 px-3.5 bg-slate-900/95 border-b border-white/10 flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-5 rounded-md bg-gradient-to-br from-sky-400 to-indigo-500 flex items-center justify-center text-[11px] font-bold text-slate-950">Q</span>
+            <span class="text-xs font-semibold tracking-tight text-slate-100">${compactLabel}</span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/20">Portable</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="simActions.togglePin()" title="Manter janela sempre no topo"
+              class="px-2 py-1 rounded text-[11px] font-medium border transition flex items-center gap-1 ${
+                state.alwaysOnTop
+                  ? "bg-sky-500/20 text-sky-300 border-sky-400/40"
+                  : "bg-slate-800/80 text-slate-400 border-white/10 hover:text-slate-200"
+              }">
+              <span>📌</span>
+              <span>${state.alwaysOnTop ? "No topo" : "Fixar"}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderQualityBlock() {
+      if (state.format === "png") {
+        return `
+          <div class="rounded-lg bg-slate-950/60 border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-medium text-slate-200">Compressão PNG (Lossless)</div>
+              <div class="text-[11px] text-slate-400">Sem perda visual • Otimizado automaticamente (oxipng)</div>
+            </div>
+            <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">100% Sem Perda</span>
+          </div>
+        `;
+      }
+      const isWebpLossless = state.format === "webp" && state.quality === 100;
+      return `
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-slate-300 font-medium">Qualidade</span>
+            <div class="flex items-center gap-1.5">
+              ${[70, 85, 95].map((p) => `
+                <button onclick="simActions.setQuality(${p})"
+                  class="px-1.5 py-0.5 rounded text-[10px] font-medium border transition ${
+                    state.quality === p
+                      ? "bg-sky-500/20 text-sky-300 border-sky-400/40"
+                      : "bg-slate-800 text-slate-400 border-white/5 hover:text-slate-200"
+                  }">${p === 70 ? "Compacta 70" : p === 85 ? "Balanceada 85" : "Alta 95"}</button>
+              `).join("")}
+              <span class="text-xs font-mono font-bold w-9 text-right ${isWebpLossless ? "text-emerald-300" : "text-sky-300"}">${state.quality}</span>
+            </div>
+          </div>
+          <input type="range" min="1" max="100" value="${state.quality}" oninput="simActions.setQuality(this.value)"
+            class="w-full accent-sky-400 h-1.5 bg-slate-800 rounded-lg cursor-pointer" />
+          ${isWebpLossless ? `<div class="text-[11px] text-emerald-300">WebP em 100 = modo Lossless (sem perda) ativado automaticamente</div>` : ""}
+        </div>
+      `;
+    }
+
+    function renderResolutionControls() {
+      return `
+        <div class="space-y-2">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-xs text-slate-300 font-medium">Preservar resolução original</span>
+            <input type="checkbox" ${state.preserveResolution ? "checked" : ""} onchange="simActions.togglePreserveRes()" class="accent-sky-400 w-3.5 h-3.5" />
+          </label>
+          ${!state.preserveResolution ? `
+            <div class="flex items-center gap-2 bg-slate-950/70 border border-white/10 rounded-lg p-2">
+              <div class="flex rounded bg-slate-800 p-0.5 text-[11px]">
+                <button onclick="simActions.setResizeMode('px')" class="px-2 py-0.5 rounded ${state.resizeMode === 'px' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'}">Máx px</button>
+                <button onclick="simActions.setResizeMode('percent')" class="px-2 py-0.5 rounded ${state.resizeMode === 'percent' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'}">Escala %</button>
+              </div>
+              ${state.resizeMode === 'px' ? `
+                <input type="number" value="${state.maxPx}" onchange="simActions.setMaxPx(this.value)"
+                  class="w-20 bg-slate-900 border border-white/15 rounded px-2 py-0.5 text-xs text-slate-100 font-mono" />
+                <div class="flex gap-1">
+                  ${[1920, 1280, 800].map((v) => `<button onclick="simActions.setMaxPx(${v})" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">${v}</button>`).join("")}
+                </div>
+              ` : `
+                <input type="number" min="5" max="100" value="${state.scalePercent}" onchange="simActions.setScalePct(this.value)"
+                  class="w-16 bg-slate-900 border border-white/15 rounded px-2 py-0.5 text-xs text-slate-100 font-mono" />
+                <span class="text-xs text-slate-400">% (sem ampliar)</span>
+              `}
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    function renderDestinationAndFlags() {
+      return `
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs text-slate-300 font-medium">Destino da saída</div>
+              <div class="text-[11px] text-slate-400 truncate" title="${state.useCustomDir ? state.customDir : "<origem>/quick-converted-images/"}">
+                ${state.useCustomDir ? state.customDir : "<pasta raiz original>/quick-converted-images/"}
+              </div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              ${state.useCustomDir ? `<button onclick="simActions.toggleCustomDir()" class="px-2 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/10">Usar padrão</button>` : ""}
+              <button onclick="simActions.pickCustomDir()" class="px-2 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-sky-300 border border-white/10">Alterar...</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3 pt-1 border-t border-white/5 text-[11px] text-slate-400">
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" ${state.stripExif ? "checked" : ""} onchange="simActions.toggleExif()" class="accent-sky-400" />
+              <span>Remover EXIF (manter cor ICC)</span>
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" ${state.overwriteExisting ? "checked" : ""} onchange="simActions.toggleOverwrite()" class="accent-sky-400" />
+              <span>Sobrescrever</span>
+            </label>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDropZone(extraClasses = "") {
+      const isDrag = state.dropStatus === "drag_over";
+      const isBusy = state.dropStatus === "converting";
+      return `
+        <div onclick="simActions.runBatch()"
+          class="rounded-xl border-2 border-dashed transition-all cursor-pointer flex flex-col items-center justify-center text-center p-4 ${extraClasses} ${
+            isDrag
+              ? "border-sky-400 bg-sky-500/15 drop-stripes scale-[1.01]"
+              : isBusy
+                ? "border-indigo-400/60 bg-indigo-500/10"
+                : "border-slate-700 hover:border-sky-500/60 bg-slate-950/40 hover:bg-slate-900/60"
+          }">
+          ${isBusy ? `
+            <div class="text-sm font-semibold text-indigo-300">Convertendo ${state.progress.current} de ${state.progress.total}...</div>
+            <div class="w-48 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
+              <div class="h-full bg-indigo-400 transition-all" style="width:${(state.progress.current / Math.max(1, state.progress.total)) * 100}%"></div>
+            </div>
+          ` : isDrag ? `
+            <div class="text-base font-semibold text-sky-300">Solte para converter agora → ${state.format.toUpperCase()}</div>
+            <div class="text-xs text-sky-200/75 mt-1">${state.useCustomDir ? state.customDir : "Salva em <origem>/quick-converted-images/"}</div>
+          ` : `
+            <div class="w-9 h-9 rounded-full bg-sky-500/15 text-sky-300 flex items-center justify-center text-lg mb-2">⬇</div>
+            <div class="text-sm font-semibold text-slate-100">Arraste e solte imagens ou pastas aqui</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">Conversão imediata para <strong class="text-slate-200">${state.format.toUpperCase()}</strong> • Clique para simular</div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderResultsList(maxHeightClass = "max-h-44") {
+      if (state.results.length === 0) return "";
+      const stats = getSavingsStats();
+      const lastOk = state.results.find((r) => r.status === "ok");
+      return `
+        <div class="rounded-xl bg-slate-950/70 border border-white/10 overflow-hidden">
+          <div class="px-3 py-2 bg-slate-900/80 border-b border-white/10 flex items-center justify-between text-[11px]">
+            <div class="flex items-center gap-2">
+              <span class="font-semibold text-emerald-300">${stats.okCount} ok</span>
+              ${stats.errCount ? `<span class="font-semibold text-rose-400">${stats.errCount} erro</span>` : ""}
+              <span class="text-slate-400">• Economia total <strong class="text-slate-200">-${stats.pct}%</strong> (${formatBytes(stats.totalSrc - stats.totalDst)})</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              ${lastOk ? `<button onclick="simActions.openFolder('${lastOk.outDir.replace(/\\/g, "\\\\")}')" class="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-medium">Abrir pasta</button>` : ""}
+              <button onclick="simActions.clearBatch()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400">Limpar</button>
+            </div>
+          </div>
+          <div class="${maxHeightClass} overflow-y-auto divide-y divide-white/5">
+            ${state.results.map((r) => r.status === "ok" ? `
+              <div class="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] hover:bg-white/[0.02]">
+                <div class="min-w-0">
+                  <div class="font-medium text-slate-200 truncate">${r.name} → <span class="text-sky-300">${r.outName}</span></div>
+                  <div class="text-[10px] text-slate-400 truncate">${r.dstDims} • ${formatBytes(r.srcBytes)} → ${formatBytes(r.dstBytes)} ${r.note ? "• " + r.note : ""}</div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono font-semibold">-${Math.round(((r.srcBytes - r.dstBytes) / r.srcBytes) * 100)}%</span>
+                  <button onclick="simActions.openFolder('${r.outDir.replace(/\\/g, "\\\\")}')" title="Abrir pasta de saída" class="text-slate-400 hover:text-sky-300">📂</button>
+                </div>
+              </div>
+            ` : `
+              <div class="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-rose-500/5">
+                <div class="min-w-0">
+                  <div class="font-medium text-rose-300 truncate">${r.name}</div>
+                  <div class="text-[10px] text-rose-300/80">${r.error}</div>
+                </div>
+                <button onclick="simActions.pickCustomDir()" class="shrink-0 px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">Definir pasta</button>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFormatPills() {
+      return `
+        <div class="grid grid-cols-3 gap-1.5 bg-slate-950/70 p-1 rounded-lg border border-white/10">
+          ${["webp", "jpeg", "png"].map((f) => `
+            <button onclick="simActions.setFormat('${f}')"
+              class="py-1.5 rounded-md text-xs font-semibold transition ${
+                state.format === f
+                  ? "bg-sky-500 text-slate-950 shadow"
+                  : "text-slate-300 hover:bg-slate-800/80"
+              }">${f.toUpperCase()}</button>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // THREE STRUCTURALLY DIFFERENT VARIANTS
+    // =========================================================================
+
+    // Variant A: Vertical Command Stack (Config top -> Drop center -> Results drawer bottom)
+    function VariantA() {
+      return `
+        <div class="w-[460px] rounded-xl bg-slate-900 win-shadow overflow-hidden flex flex-col">
+          ${renderTitleBar("Quick Image Converter")}
+          <div class="p-3.5 space-y-3">
+            <div class="rounded-xl bg-slate-800/50 border border-white/10 p-3 space-y-3">
+              ${renderFormatPills()}
+              ${renderQualityBlock()}
+              ${renderResolutionControls()}
+              ${renderDestinationAndFlags()}
+            </div>
+            ${renderDropZone("min-h-[130px]")}
+            ${renderResultsList("max-h-40")}
+          </div>
+        </div>
+      `;
+    }
+
+    // Variant B: Drop-First HUD + Collapsible Top Drawer (Entire body is drop target)
+    function VariantB() {
+      const summary = [
+        state.format.toUpperCase(),
+        state.format === "png" ? "Lossless" : (state.quality === 100 && state.format === "webp" ? "Lossless" : `Q${state.quality}`),
+        state.preserveResolution ? "Res. Original" : (state.resizeMode === "px" ? `≤${state.maxPx}px` : `${state.scalePercent}%`),
+        state.useCustomDir ? "Pasta Custom" : "Pasta Padrão",
+      ].join(" • ");
+
+      return `
+        <div class="w-[440px] h-[540px] rounded-xl bg-slate-900 win-shadow overflow-hidden flex flex-col">
+          ${renderTitleBar("Quick Converter")}
+          <!-- Compact Live Summary Pill + Toggle Drawer -->
+          <div class="px-3 py-2 bg-slate-950/60 border-b border-white/10 flex items-center justify-between gap-2">
+            <button onclick="simActions.toggleDrawerB()" class="flex-1 text-left px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-white/10 flex items-center justify-between transition">
+              <span class="text-xs font-medium text-sky-300 truncate">${summary}</span>
+              <span class="text-[11px] text-slate-400 ml-2">${state.drawerOpenB ? "▲ Fechar" : "▼ Ajustar"}</span>
+            </button>
+          </div>
+          ${state.drawerOpenB ? `
+            <div class="p-3 bg-slate-800/75 border-b border-white/10 space-y-2.5">
+              ${renderFormatPills()}
+              ${renderQualityBlock()}
+              ${renderResolutionControls()}
+              ${renderDestinationAndFlags()}
+            </div>
+          ` : ""}
+          <!-- Dominant Full-Area Drop Zone -->
+          <div class="flex-1 p-3 flex flex-col gap-2.5 min-h-0">
+            ${renderDropZone("flex-1 min-h-[140px]")}
+            ${renderResultsList("max-h-36")}
+          </div>
+        </div>
+      `;
+    }
+
+    // Variant C: Split Two-Column Workbench (Left Config Sidebar | Right Drop + Live Log)
+    function VariantC() {
+      return `
+        <div class="w-[700px] h-[455px] rounded-xl bg-slate-900 win-shadow overflow-hidden flex flex-col">
+          ${renderTitleBar("Quick Image Converter")}
+          <div class="flex-1 flex min-h-0">
+            <!-- Left Sidebar: Always-visible Rules -->
+            <aside class="w-[275px] bg-slate-950/55 border-r border-white/10 p-3 flex flex-col justify-between overflow-y-auto">
+              <div class="space-y-3">
+                <div>
+                  <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">Formato de saída</div>
+                  ${renderFormatPills()}
+                </div>
+                ${renderQualityBlock()}
+                <div class="pt-2 border-t border-white/10">
+                  ${renderResolutionControls()}
+                </div>
+                <div class="pt-2 border-t border-white/10">
+                  ${renderDestinationAndFlags()}
+                </div>
+              </div>
+              <div class="mt-2 pt-2 border-t border-white/10 text-[10px] text-slate-400 font-mono truncate" title="${state.useCustomDir ? state.customDir : "<origem>\\quick-converted-images\\"}">
+                → ${state.useCustomDir ? state.customDir : "<origem>\\quick-converted-images\\"}
+              </div>
+            </aside>
+            <!-- Right Column: Drop Top + Results Bottom -->
+            <main class="flex-1 p-3 flex flex-col gap-2.5 min-w-0 min-h-0">
+              ${renderDropZone(state.results.length ? "h-36 shrink-0" : "flex-1")}
+              ${state.results.length ? renderResultsList("flex-1 min-h-0") : `
+                <div class="text-center text-[11px] text-slate-500 pb-1">Nenhum lote convertido nesta sessão ainda</div>
+              `}
+            </main>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const root = document.getElementById("app-root");
+      if (state.variant === "A") root.innerHTML = VariantA();
+      else if (state.variant === "B") root.innerHTML = VariantB();
+      else root.innerHTML = VariantC();
+
+      const info = VARIANTS.find((v) => v.key === state.variant);
+      document.getElementById("variant-label").textContent = `${info.key} (${info.name})`;
+    }
+
+    document.getElementById("prev-variant").addEventListener("click", () => cycleVariant(-1));
+    document.getElementById("next-variant").addEventListener("click", () => cycleVariant(1));
+    document.addEventListener("keydown", (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
+      if (e.key === "ArrowLeft") cycleVariant(-1);
+      if (e.key === "ArrowRight") cycleVariant(1);
+    });
+
+    render();
+  </script>
+</body>
+</html>
